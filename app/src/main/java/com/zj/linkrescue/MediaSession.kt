@@ -15,6 +15,7 @@ import com.pedro.encoder.input.sources.audio.NoAudioSource
 import com.pedro.encoder.input.sources.video.Camera2Source
 import com.pedro.encoder.input.video.CameraCallbacks
 import com.pedro.encoder.input.video.CameraHelper
+import com.pedro.encoder.utils.gl.AspectRatioMode
 import com.pedro.library.rtsp.RtspStream
 import com.pedro.rtsp.rtsp.Protocol
 
@@ -53,6 +54,8 @@ class Publisher(
     var muted by mutableStateOf(false)
         private set
     var status by mutableStateOf("未开启")
+        private set
+    internal var previewSize by mutableStateOf<VideoDimensions?>(null)
         private set
     var active by mutableStateOf(false)
         private set
@@ -198,7 +201,7 @@ class Publisher(
                 setOnlyVideo(!audio)
             }
             target = mode.kbps
-            val rotation = if (view.resources.configuration.orientation == 1) 90 else 0
+            val rotation = captureRotation(view.resources.configuration.orientation)
             if (!camera.prepareVideo(mode.width, mode.height, target * 1000, mode.fps, 2, rotation)) {
                 return stop("视频配置失败，请更换档位")
             }
@@ -206,7 +209,9 @@ class Publisher(
                 return stop("音频初始化失败，请尝试纯视频")
             }
             camera.forceFpsLimit(true)
+            camera.getGlInterface().setAspectRatioMode(AspectRatioMode.Adjust)
             camera.startPreview(view)
+            previewSize = mode.displaySize(rotation)
             active = true
             status = "本地预览已启动"
             if (folder != null) record(folder)
@@ -259,6 +264,7 @@ class Publisher(
         sending = false
         muted = false
         active = false
+        previewSize = null
         measured = 0
         status = reason
         runCatching { previous?.release() }.onFailure { status = "释放异常 · ${it.javaClass.simpleName}" }
@@ -273,6 +279,8 @@ class Receiver(
     private var started = 0L
     private var firstFrameMs: Long? = null
     private var device = ""
+    var videoRatio by mutableStateOf<Float?>(null)
+        private set
     var player by mutableStateOf<ExoPlayer?>(null)
         private set
     var status by mutableStateOf("等待播放")
@@ -290,6 +298,11 @@ class Receiver(
             player = current
             status = "连接中，等待首帧"
             current.addListener(object : Player.Listener {
+                override fun onVideoSizeChanged(videoSize: VideoSize) {
+                    if (player !== current) return
+                    playbackRatio(videoSize.width, videoSize.height, videoSize.pixelWidthHeightRatio)
+                        ?.let { videoRatio = it }
+                }
                 override fun onRenderedFirstFrame() {
                     if (player === current) {
                         if (firstFrameMs == null) firstFrameMs = android.os.SystemClock.elapsedRealtime() - started
@@ -331,6 +344,7 @@ class Receiver(
             summary("RTSP 播放 · $device · $message\n${stats()}")
         }
         player = null
+        videoRatio = null
         old?.release()
         audio = false
         status = message

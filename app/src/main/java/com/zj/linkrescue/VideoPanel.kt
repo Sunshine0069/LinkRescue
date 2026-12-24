@@ -7,7 +7,12 @@ import kotlinx.coroutines.delay
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import android.view.LayoutInflater
 import android.view.TextureView
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -53,11 +58,14 @@ fun VideoPanel(c: Config, ui: Terminal, model: TerminalModel) {
                 }
             }
         }
-        if (selected.isNotEmpty()) Text(c.rtsp(selected))
-        AndroidView(factory = { PlayerView(it).apply { useController = false } },
-            modifier = Modifier.fillMaxWidth().height(288.dp).background(Color.Black),
-            update = { it.player = receiver.player })
-        Text(receiver.status)
+        if (receiver.player == null) {
+            Button({ receiver.play(c.rtsp(selected)) }, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = selected.isNotEmpty()) {
+                Text("播放直播")
+            }
+        } else {
+            StopMedia("停止播放") { receiver.stop() }
+        }
+        LiveVideo(receiver)
         receiver.player?.let { player ->
             val stats by produceState("", player) {
                 while (receiver.player === player) {
@@ -68,13 +76,7 @@ fun VideoPanel(c: Config, ui: Terminal, model: TerminalModel) {
             Text(stats)
         }
         Text(if (receiver.audio) "已选择音轨" else "尚未选择音轨")
-        if (receiver.player == null) {
-            Button({ receiver.play(c.rtsp(selected)) }, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = selected.isNotEmpty()) {
-                Text("播放直播")
-            }
-        } else {
-            StopMedia("停止播放") { receiver.stop() }
-        }
+        if (selected.isNotEmpty()) Text(c.rtsp(selected), style = MaterialTheme.typography.bodySmall)
         return
     }
 
@@ -116,9 +118,10 @@ fun VideoPanel(c: Config, ui: Terminal, model: TerminalModel) {
         }
         view?.let { publisher.start(it, mode, if (send) c.rtsp(c.id) else null, (send || record) && audio, if (record) folder else null, autoRecover) }
     }
-    Text(c.rtsp(c.id))
-    AndroidView(factory = { TextureView(it).also { texture -> view = texture } },
-        modifier = Modifier.fillMaxWidth().height(240.dp).background(Color.Black))
+    val size = publisher.previewSize ?: mode.displaySize(captureRotation(LocalConfiguration.current.orientation))
+    Options(Quality.entries.map { it.title }, mode.ordinal, !publisher.active) {
+        model.selectQuality(Quality.entries[it])
+    }
     Text(publisher.status, color = MaterialTheme.colorScheme.secondary)
     if (publisher.active) StopMedia(when {
         publisher.sending && publisher.recorder.active -> "停止推流与录像"
@@ -127,10 +130,14 @@ fun VideoPanel(c: Config, ui: Terminal, model: TerminalModel) {
         publisher.status == "正在连接媒体服务" -> "取消连接"
         else -> "停止预览"
     }) { publisher.stop() }
-    Options(Quality.entries.map { it.title }, mode.ordinal, !publisher.active) {
-        model.selectQuality(Quality.entries[it])
+    if (!publisher.recorder.active && !publisher.sending && publisher.status != "正在连接媒体服务") {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (!publisher.active) OutlinedButton({ start(false) }, Modifier.heightIn(min = 48.dp)) { Text("预览") }
+            Button({ start(true) }, Modifier.weight(1f).heightIn(min = 48.dp)) { Text("开始推流") }
+        }
     }
-    Text("H.264  ${mode.width}×${mode.height} · ${mode.fps} fps · 目标 ${if (publisher.active) publisher.target else mode.kbps} kbps")
+    PreviewVideo(size, publisher.active) { view = it }
+    Text("H.264  ${size.width}×${size.height} · ${mode.fps} fps · 目标 ${if (publisher.active) publisher.target else mode.kbps} kbps")
     Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
         Switch(audio, {
             if (it && context.checkSelfPermission(RECORD_AUDIO) != 0) request(RECORD_AUDIO)
@@ -146,12 +153,6 @@ fun VideoPanel(c: Config, ui: Terminal, model: TerminalModel) {
     Text("仅限可信网络。离开图传页会停止采集。", color = MaterialTheme.colorScheme.onSurfaceVariant,
         style = MaterialTheme.typography.bodyMedium)
     if (publisher.recorder.active) Text(publisher.recorder.status, color = MaterialTheme.colorScheme.error)
-    if (!publisher.recorder.active && !publisher.sending && publisher.status != "正在连接媒体服务") {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (!publisher.active) OutlinedButton({ start(false) }, Modifier.heightIn(min = 48.dp)) { Text("预览") }
-            Button({ start(true) }, Modifier.weight(1f).heightIn(min = 48.dp)) { Text("开始推流") }
-        }
-    }
     when {
         publisher.sending && publisher.recorder.active ->
             OutlinedButton({ publisher.streamRecordStop() }) { Text("结束录像，继续推流") }
@@ -159,6 +160,7 @@ fun VideoPanel(c: Config, ui: Terminal, model: TerminalModel) {
         !publisher.recorder.active && publisher.status != "正在连接媒体服务" ->
             OutlinedButton({ start(false, true) }, Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("仅录制至本机") }
     }
+    Text(c.rtsp(c.id), style = MaterialTheme.typography.bodySmall)
     if (!publisher.active) ClipLibrary(c.owner, model::notice)
     var automatic by remember { mutableStateOf(false) }
     LaunchedEffect(publisher.sending, automatic, mode) {
@@ -194,4 +196,48 @@ private fun StopMedia(label: String, stop: () -> Unit) {
         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF80283B), contentColor = Color.White)) {
         Text(label)
     }
+}
+
+@Composable
+private fun VideoFrame(ratio: Float, placeholder: String?, content: @Composable () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Box(Modifier.fillMaxWidth().aspectRatio(ratio).clip(RoundedCornerShape(12.dp))
+        .background(Color.Black), contentAlignment = Alignment.Center) {
+        content()
+        if (placeholder != null) {
+            Box(Modifier.matchParentSize().background(colors.surfaceContainerHighest).padding(12.dp),
+                contentAlignment = Alignment.Center) {
+                Text(placeholder, color = colors.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun PreviewVideo(size: VideoDimensions, active: Boolean, attach: (TextureView?) -> Unit) {
+    VideoFrame(size.ratio, if (active) null else "点击「预览」查看现场画面") {
+        AndroidView(
+            factory = { context -> TextureView(context).also(attach) },
+            modifier = Modifier.fillMaxSize(),
+            onRelease = { attach(null) }
+        )
+    }
+}
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@Composable
+internal fun LiveVideo(receiver: Receiver) {
+    val ratio = receiver.videoRatio
+    val player = receiver.player
+    VideoFrame(ratio ?: (16f / 9f), if (ratio == null) receiver.status else null) {
+        if (player != null) {
+            AndroidView(
+                factory = { LayoutInflater.from(it).inflate(R.layout.live_player, null) as PlayerView },
+                modifier = Modifier.fillMaxSize(),
+                update = { it.player = player },
+                onRelease = { it.player = null }
+            )
+        }
+    }
+    if (ratio != null) Text(receiver.status, color = MaterialTheme.colorScheme.secondary)
 }
