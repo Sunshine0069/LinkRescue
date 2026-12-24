@@ -1,0 +1,11 @@
+# Loopback by default. For a trusted LAN, bind the PC's private IPv4 instead.
+rtspAddress: 127.0.0.1:8554
+rtspTransports: [tcp]
+rtmp: false
+hls: false
+webrtc: false
+srt: false
+moq: false
+paths:
+  "~^live/[A-Za-z0-9_-]{1,32}$":
+    overridePublisher: false
