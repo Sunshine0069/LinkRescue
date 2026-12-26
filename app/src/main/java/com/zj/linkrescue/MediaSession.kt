@@ -1,5 +1,6 @@
 package com.zj.linkrescue
 
+import android.content.pm.PackageManager
 import android.Manifest.permission.*
 import android.content.Context
 import android.os.Handler
@@ -33,6 +34,7 @@ class Publisher(
     notify: (String) -> Unit,
     private val summary: (String) -> Unit
 ) {
+    internal val recovery = MediaRecovery()
     val recorder = ClipRecorder(notify)
 
     fun streamRecordStop() {
@@ -42,7 +44,7 @@ class Publisher(
     fun record(folder: java.io.File) {
         val current = stream ?: return
         try {
-            recorder.start(current, folder) { stop("录像失败") }
+            recorder.start(current, folder) { if (stream === current) stop("录像失败") }
         } catch (e: Exception) { stop("录像失败 · ${e.javaClass.simpleName}") }
     }
 
@@ -100,13 +102,18 @@ class Publisher(
         override fun onAuthSuccess() = Unit
         override fun onConnectionSuccess() = update {
             status = "RTSP 已连接"
+            recovery.connected()
             sending = true
             report("LIVE")
         }
         override fun onNewBitrate(bitrate: Long) = update { measured = bitrate / 1000 }
         override fun onAuthError() = update { stop("认证失败") }
-        override fun onConnectionFailed(reason: String) = update { stop("推流失败，请检查地址、端口和网络") }
-        override fun onDisconnect() = update { stop("推流连接已断开") }
+        override fun onConnectionFailed(reason: String) = update {
+            if (reason.contains("401") || reason.contains("403") || reason.contains("auth", true))
+                stop("认证失败")
+            else interrupted("推流失败，请检查地址、端口和网络")
+        }
+        override fun onDisconnect() = update { interrupted("推流连接已断开") }
     }
 
     private fun cameraSource(
@@ -150,7 +157,7 @@ class Publisher(
 
             private fun recover() {
                 val camera = stream ?: return
-                if (!sending || recorder.active || context.checkSelfPermission(CAMERA) != 0) {
+                if (!sending || recorder.active || context.checkSelfPermission(CAMERA) != PackageManager.PERMISSION_GRANTED) {
                     return stop("相机恢复已取消")
                 }
                 try {
@@ -175,6 +182,19 @@ class Publisher(
     fun start(view: TextureView, mode: Quality, url: String?, audio: Boolean, folder: java.io.File? = null,
               autoRecover: Boolean = false) {
         stop()
+        if (url != null) {
+            if (!canReachLan(view.context, url)) return stop("需局域网授权")
+            recovery.begin(url, {
+                view.isAvailable && canReachLan(view.context, url) &&
+                    view.context.checkSelfPermission(CAMERA) == PackageManager.PERMISSION_GRANTED &&
+                    (!audio || view.context.checkSelfPermission(RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+            }) { open(view, mode, url, audio, null, autoRecover) }
+        }
+        open(view, mode, url, audio, folder, autoRecover)
+    }
+
+    private fun open(view: TextureView, mode: Quality, url: String?, audio: Boolean,
+                     folder: java.io.File?, autoRecover: Boolean) {
         request = when {
             folder != null -> "本地录像"
             url == null -> "本地预览"
@@ -183,11 +203,9 @@ class Publisher(
         request += " · ${mode.title} · ${mode.width}×${mode.height} · ${mode.fps} fps"
         if (url != null || folder != null) request += if (audio) " · AAC ${mode.audio} kbps" else " · 纯视频"
         val context = view.context
-        if (!view.isAvailable || context.checkSelfPermission(CAMERA) != 0 ||
-            (audio && context.checkSelfPermission(RECORD_AUDIO) != 0)) {
-            status = "请检查画面和采集权限"
-            summary("$request\n$status")
-            return
+        if (!view.isAvailable || context.checkSelfPermission(CAMERA) != PackageManager.PERMISSION_GRANTED ||
+            (audio && context.checkSelfPermission(RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)) {
+            return stop("请检查画面和采集权限")
         }
         try {
             val sound = if (audio) MicrophoneSource() else NoAudioSource()
@@ -208,6 +226,7 @@ class Publisher(
             if ((url != null || folder != null) && !camera.prepareAudio(44100, false, mode.audio * 1000)) {
                 return stop("音频初始化失败，请尝试纯视频")
             }
+            if (muted) mic?.mute()
             camera.forceFpsLimit(true)
             camera.getGlInterface().setAspectRatioMode(AspectRatioMode.Adjust)
             camera.startPreview(view)
@@ -221,7 +240,7 @@ class Publisher(
                 camera.startStream(url)
                 val token = generation
                 main.postDelayed({
-                    if (generation == token && !sending) stop("推流连接超时")
+                    if (generation == token && !sending) interrupted("推流连接超时")
                 }, 15000)
             }
         } catch (e: Exception) {
@@ -248,7 +267,19 @@ class Publisher(
         return "缓存 ${c.getItemsInCache()}/${c.getCacheSize()} · 视频 ${c.getSentVideoFrames()} 包 · 音频 ${c.getSentAudioFrames()} 包 · 丢帧 ${c.getDroppedVideoFrames() + c.getDroppedAudioFrames()}"
     }
 
+    private fun interrupted(reason: String) {
+        if (!recovery.enabled || recovery.url == null) return stop(reason)
+        release(reason)
+        recovery.schedule(reason) { stop("重连已取消，请检查画面和权限") }
+    }
+
     fun stop(reason: String = "已停止") {
+        recovery.cancel()
+        muted = false
+        release(reason)
+    }
+
+    private fun release(reason: String) {
         generation++
         policy = null
         adjustment = ""
@@ -262,7 +293,6 @@ class Publisher(
         mic = null
         if (active || previous != null) report("STOPPED")
         sending = false
-        muted = false
         active = false
         previewSize = null
         measured = 0
@@ -276,6 +306,9 @@ class Receiver(
     private val context: Context,
     private val summary: (String) -> Unit = {}
 ) {
+    internal val recovery = MediaRecovery()
+    private val main = Handler(Looper.getMainLooper())
+    private val timeout = Runnable { interrupted("等待画面超时") }
     private var started = 0L
     private var firstFrameMs: Long? = null
     private var device = ""
@@ -290,6 +323,12 @@ class Receiver(
 
     fun play(url: String) {
         stop()
+        if (!canReachLan(context, url)) return stop("需局域网授权")
+        recovery.begin(url, { canReachLan(context, url) }) { open(url) }
+        open(url)
+    }
+
+    private fun open(url: String) {
         try {
             device = url.substringAfterLast('/')
             started = android.os.SystemClock.elapsedRealtime()
@@ -305,7 +344,11 @@ class Receiver(
                 }
                 override fun onRenderedFirstFrame() {
                     if (player === current) {
-                        if (firstFrameMs == null) firstFrameMs = android.os.SystemClock.elapsedRealtime() - started
+                        main.removeCallbacks(timeout)
+                        if (firstFrameMs == null) {
+                            firstFrameMs = android.os.SystemClock.elapsedRealtime() - started
+                            recovery.connected()
+                        }
                         status = "已渲染首帧"
                     }
                 }
@@ -313,16 +356,31 @@ class Receiver(
                     if (player === current) audio = tracks.isTypeSelected(C.TRACK_TYPE_AUDIO)
                 }
                 override fun onPlaybackStateChanged(state: Int) {
-                    if (player === current && state == Player.STATE_ENDED) stop("直播结束")
+                    if (player !== current) return
+                    when (state) {
+                        Player.STATE_ENDED -> interrupted("直播结束")
+                        Player.STATE_BUFFERING -> if (firstFrameMs != null) main.postDelayed(timeout, 15000)
+                        Player.STATE_READY -> if (firstFrameMs != null) main.removeCallbacks(timeout)
+                    }
                 }
                 override fun onPlayerError(error: PlaybackException) {
-                    if (player === current) stop("播放失败 · ${error.errorCodeName}")
+                    if (player !== current) return
+                    val reason = "播放失败 · ${error.errorCodeName}"
+                    val auth = generateSequence<Throwable>(error) { it.cause }.any {
+                        it.message?.contains(Regex("""\b(401|403)\b|unauthorized|forbidden""", RegexOption.IGNORE_CASE)) == true
+                    }
+                    when {
+                        auth -> stop("播放认证失败")
+                        error.errorCodeName.contains("DECOD") -> stop(reason)
+                        else -> interrupted(reason)
+                    }
                 }
             })
             val source = RtspMediaSource.Factory().setSocketFactory(LiveSocketFactory)
                 .setForceUseRtpTcp(true).setTimeoutMs(8000)
                 .createMediaSource(MediaItem.fromUri(url))
             current.setMediaSource(source)
+            main.postDelayed(timeout, 15000)
             current.prepare()
             current.play()
         } catch (e: Exception) { stop("播放失败 · ${e.javaClass.simpleName}") }
@@ -338,7 +396,19 @@ class Receiver(
         return "$first · $size\n视频渲染 $video 帧 · 音频输出 $sound 个缓冲区"
     }
 
+    private fun interrupted(reason: String) {
+        if (!recovery.enabled || recovery.url == null) return stop(reason)
+        release(reason)
+        recovery.schedule(reason) { stop("重连已取消，请检查局域网权限") }
+    }
+
     fun stop(message: String = "已释放") {
+        recovery.cancel()
+        release(message)
+    }
+
+    private fun release(message: String) {
+        main.removeCallbacks(timeout)
         val old = player
         if (old != null || message != "已释放") {
             summary("RTSP 播放 · $device · $message\n${stats()}")

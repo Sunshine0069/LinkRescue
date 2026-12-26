@@ -1,5 +1,6 @@
 package com.zj.linkrescue
 
+import android.content.pm.PackageManager
 import android.Manifest.permission.*
 import android.app.*
 import android.content.Context
@@ -81,7 +82,7 @@ class TrackingService : Service() {
         if (session != null) return START_NOT_STICKY
         val config = model.ui.value.config
         if (config == null || config.dispatch || intent?.getStringExtra("owner") != config.owner ||
-            (checkSelfPermission(ACCESS_COARSE_LOCATION) != 0 && checkSelfPermission(ACCESS_FINE_LOCATION) != 0)) {
+            (checkSelfPermission(ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED && checkSelfPermission(ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED)) {
             stopSelf()
             return START_NOT_STICKY
         }

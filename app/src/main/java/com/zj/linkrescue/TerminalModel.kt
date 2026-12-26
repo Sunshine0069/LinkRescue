@@ -1,5 +1,6 @@
 package com.zj.linkrescue
 
+import android.content.pm.PackageManager
 import android.app.Application
 import android.net.*
 import android.os.Build
@@ -291,7 +292,7 @@ class TerminalModel(private val app: Application) : AndroidViewModel(app) {
         if (!active || paused || socket != null) return
         retry?.cancel()
         if (c.host != "127.0.0.1" && Build.VERSION.SDK_INT >= 37 && app.checkSelfPermission(
-                LAN) != 0) {
+                LAN) != PackageManager.PERMISSION_GRANTED) {
             value = value.copy(link = "需局域网授权")
             return
         }

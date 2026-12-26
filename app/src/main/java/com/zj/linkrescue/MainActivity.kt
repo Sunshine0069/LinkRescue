@@ -1,5 +1,6 @@
 package com.zj.linkrescue
 
+import android.content.pm.PackageManager
 import android.Manifest.permission.ACCESS_COARSE_LOCATION
 import android.Manifest.permission.ACCESS_FINE_LOCATION
 import android.app.AlertDialog
@@ -55,7 +56,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun network(host: String, action: () -> Unit) {
-        if (Build.VERSION.SDK_INT < 37 || checkSelfPermission(LAN) == 0 || host == "127.0.0.1") {
+        if (Build.VERSION.SDK_INT < 37 || checkSelfPermission(LAN) == PackageManager.PERMISSION_GRANTED || host == "127.0.0.1") {
             action()
             return
         }
@@ -69,8 +70,8 @@ class MainActivity : ComponentActivity() {
         } else request()
     }
 
-    private fun hasLocation() = checkSelfPermission(ACCESS_COARSE_LOCATION) == 0 ||
-        checkSelfPermission(ACCESS_FINE_LOCATION) == 0
+    private fun hasLocation() = checkSelfPermission(ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+        checkSelfPermission(ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
     private fun consent(done: () -> Unit, background: Boolean = false) {
         if (model.ui.value.track != null) {
@@ -104,7 +105,7 @@ class MainActivity : ComponentActivity() {
             model.ui.value.config?.dispatch != false || !hasLocation()) return
         if (continuous) {
             val permission = android.Manifest.permission.POST_NOTIFICATIONS
-            if (checkSelfPermission(permission) == 0) beginTracking()
+            if (checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) beginTracking()
             else if (shouldShowRequestPermissionRationale(permission)) {
                 AlertDialog.Builder(this).setMessage("允许通知可从通知栏停止记录。")
                     .setPositiveButton("允许通知") { _, _ -> notifications.launch(permission) }

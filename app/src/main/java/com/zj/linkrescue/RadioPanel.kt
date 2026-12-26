@@ -1,5 +1,6 @@
 package com.zj.linkrescue
 
+import android.content.pm.PackageManager
 import android.Manifest.permission.RECORD_AUDIO
 import android.app.Activity
 import android.content.Intent
@@ -33,7 +34,7 @@ fun RadioPanel(radio: Radio, online: Boolean, id: String) {
         settings = !it && !activity.shouldShowRequestPermissionRationale(RECORD_AUDIO)
     }
     LifecycleResumeEffect(radio) {
-        allowed = activity.checkSelfPermission(RECORD_AUDIO) == 0
+        allowed = activity.checkSelfPermission(RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         radio.join()
         onPauseOrDispose { radio.leave() }
     }

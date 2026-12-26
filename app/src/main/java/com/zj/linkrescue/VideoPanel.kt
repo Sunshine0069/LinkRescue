@@ -1,5 +1,6 @@
 package com.zj.linkrescue
 
+import android.content.pm.PackageManager
 import android.Manifest.permission.CAMERA
 import android.Manifest.permission.RECORD_AUDIO
 import android.app.Activity
@@ -33,21 +34,26 @@ import androidx.media3.ui.PlayerView
 @Composable
 fun VideoPanel(c: Config, ui: Terminal, model: TerminalModel) {
     val context = LocalContext.current
-    val publisher = remember { Publisher(model::streamStatus, model::notice) { model.recordMedia(c.owner, it) } }
-    val receiver = remember { Receiver(context) { model.recordMedia(c.owner, it) } }
-    LifecycleStartEffect(Unit) {
+    val publisher = remember(c) { Publisher(model::streamStatus, model::notice) { model.recordMedia(c.owner, it) } }
+    val receiver = remember(c) { Receiver(context) { model.recordMedia(c.owner, it) } }
+    LifecycleStartEffect(c) {
         onStopOrDispose {
             publisher.stop()
             receiver.stop()
         }
     }
+    val recovery = if (c.dispatch) receiver.recovery else publisher.recovery
+    val waiting = recovery.waiting.isNotEmpty()
+    RecoveryControls(recovery) {
+        if (c.dispatch) receiver.stop("已取消重连") else publisher.stop("已取消重连")
+    }
     if (c.dispatch) {
         val devices = ui.devices.filter { it.optString("role") == "FIELD" }
         var device by remember { mutableStateOf("") }
         var expanded by remember { mutableStateOf(false) }
-        val selected = device.ifEmpty { devices.firstOrNull()?.optString("id") ?: "" }
+        val selected = recovery.url?.substringAfterLast('/') ?: device.ifEmpty { devices.firstOrNull()?.optString("id") ?: "" }
         Box {
-            OutlinedButton({ expanded = true }, enabled = receiver.player == null && devices.isNotEmpty()) {
+            OutlinedButton({ expanded = true }, enabled = recovery.url == null && devices.isNotEmpty()) {
                 Text(if (selected.isEmpty()) "请先连接调度服务并注册现场端" else "选择现场端 · $selected  ▾")
             }
             DropdownMenu(expanded, { expanded = false }) {
@@ -58,11 +64,11 @@ fun VideoPanel(c: Config, ui: Terminal, model: TerminalModel) {
                 }
             }
         }
-        if (receiver.player == null) {
-            Button({ receiver.play(c.rtsp(selected)) }, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = selected.isNotEmpty()) {
+        if (recovery.url == null) {
+            Button({ device = selected; receiver.play(c.rtsp(selected)) }, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = selected.isNotEmpty()) {
                 Text("播放直播")
             }
-        } else {
+        } else if (!waiting) {
             StopMedia("停止播放") { receiver.stop() }
         }
         LiveVideo(receiver)
@@ -112,17 +118,17 @@ fun VideoPanel(c: Config, ui: Terminal, model: TerminalModel) {
     }
     val folder = remember(c.owner) { Clips.directory(context, c.owner) }
     fun start(send: Boolean, record: Boolean = false) {
-        if (context.checkSelfPermission(CAMERA) != 0) {
+        if (context.checkSelfPermission(CAMERA) != PackageManager.PERMISSION_GRANTED) {
             request(CAMERA)
             return
         }
         view?.let { publisher.start(it, mode, if (send) c.rtsp(c.id) else null, (send || record) && audio, if (record) folder else null, autoRecover) }
     }
     val size = publisher.previewSize ?: mode.displaySize(captureRotation(LocalConfiguration.current.orientation))
-    Options(Quality.entries.map { it.title }, mode.ordinal, !publisher.active) {
+    Options(Quality.entries.map { it.title }, mode.ordinal, !publisher.active && !waiting) {
         model.selectQuality(Quality.entries[it])
     }
-    Text(publisher.status, color = MaterialTheme.colorScheme.secondary)
+    if (!waiting) Text(publisher.status, color = MaterialTheme.colorScheme.secondary)
     if (publisher.active) StopMedia(when {
         publisher.sending && publisher.recorder.active -> "停止推流与录像"
         publisher.recorder.active -> "结束并保存录像"
@@ -130,7 +136,7 @@ fun VideoPanel(c: Config, ui: Terminal, model: TerminalModel) {
         publisher.status == "正在连接媒体服务" -> "取消连接"
         else -> "停止预览"
     }) { publisher.stop() }
-    if (!publisher.recorder.active && !publisher.sending && publisher.status != "正在连接媒体服务") {
+    if (!waiting && !publisher.recorder.active && !publisher.sending && publisher.status != "正在连接媒体服务") {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (!publisher.active) OutlinedButton({ start(false) }, Modifier.heightIn(min = 48.dp)) { Text("预览") }
             Button({ start(true) }, Modifier.weight(1f).heightIn(min = 48.dp)) { Text("开始推流") }
@@ -140,13 +146,13 @@ fun VideoPanel(c: Config, ui: Terminal, model: TerminalModel) {
     Text("H.264  ${size.width}×${size.height} · ${mode.fps} fps · 目标 ${if (publisher.active) publisher.target else mode.kbps} kbps")
     Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
         Switch(audio, {
-            if (it && context.checkSelfPermission(RECORD_AUDIO) != 0) request(RECORD_AUDIO)
+            if (it && context.checkSelfPermission(RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) request(RECORD_AUDIO)
             else audio = it
-        }, enabled = !publisher.active)
+        }, enabled = !publisher.active && !waiting)
         Text("  " + if (audio) "麦克风 · AAC ${mode.audio} kbps" else "纯视频")
     }
     Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-        Switch(autoRecover, { autoRecover = it }, enabled = !publisher.active)
+        Switch(autoRecover, { autoRecover = it }, enabled = !publisher.active && !waiting)
         Text("  推流中自动恢复相机（最多 3 次）")
     }
     if (autoRecover && audio) Text("恢复期间麦克风继续传输。")
@@ -157,11 +163,11 @@ fun VideoPanel(c: Config, ui: Terminal, model: TerminalModel) {
         publisher.sending && publisher.recorder.active ->
             OutlinedButton({ publisher.streamRecordStop() }) { Text("结束录像，继续推流") }
         publisher.sending -> OutlinedButton({ publisher.record(folder) }) { Text("同步录制至本机") }
-        !publisher.recorder.active && publisher.status != "正在连接媒体服务" ->
+        !waiting && !publisher.recorder.active && publisher.status != "正在连接媒体服务" ->
             OutlinedButton({ start(false, true) }, Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("仅录制至本机") }
     }
     Text(c.rtsp(c.id), style = MaterialTheme.typography.bodySmall)
-    if (!publisher.active) ClipLibrary(c.owner, model::notice)
+    if (!publisher.active && !waiting) ClipLibrary(c.owner, model::notice)
     var automatic by remember { mutableStateOf(false) }
     LaunchedEffect(publisher.sending, automatic, mode) {
         if (publisher.sending) {
@@ -187,6 +193,30 @@ fun VideoPanel(c: Config, ui: Terminal, model: TerminalModel) {
             if (audio) TextButton(publisher::mute) { Text(if (publisher.muted) "取消静音" else "静音") }
         }
         Text("切换分辨率请先停止 · 当前编码器实例名未知")
+    }
+}
+
+@Composable
+private fun RecoveryControls(recovery: MediaRecovery, cancel: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Switch(recovery.enabled, { enabled ->
+            recovery.enable(enabled)
+            if (!enabled && recovery.waiting.isNotEmpty()) cancel()
+        })
+        Text("  断流自动重连")
+    }
+    if (recovery.url != null) {
+        val elapsed by produceState(recovery.elapsed, recovery) {
+            while (true) {
+                value = recovery.elapsed
+                delay(1000)
+            }
+        }
+        Text("本次会话 $elapsed · 自动重连 ${recovery.retries} 次")
+    }
+    if (recovery.waiting.isNotEmpty()) {
+        Text(recovery.waiting, color = MaterialTheme.colorScheme.secondary)
+        StopMedia("取消重连", cancel)
     }
 }
 
