@@ -1,0 +1,8 @@
+// Build a debug demo without copying the developer's local AMap key into the APK.
+allprojects { project ->
+    project.plugins.withId("com.android.application") {
+        project.androidComponents.finalizeDsl { dsl ->
+            dsl.buildTypes.getByName("debug").manifestPlaceholders["amapKey"] = ""
+        }
+    }
+}

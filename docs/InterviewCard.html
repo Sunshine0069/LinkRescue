@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LinkRescue · 面试速查</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;padding:24px 18px 56px;max-width:640px;background:#0b111b;color:#edf4ff;font:16px/1.65 system-ui,sans-serif}header{color:#60d4ff;letter-spacing:.12em;font-size:14px}h1{font-size:28px;margin:4px 0}h2{font-size:19px;margin:22px 0 10px}section{background:#151f2e;border:1px solid #29384c;border-radius:15px;padding:14px;margin:10px 0}p{margin:6px 0}b,code,time{color:#62d5ff}strong{color:#ceb6ff}small{color:#afc0d6}time{display:block;font-size:14px;font-weight:650;font-variant-numeric:tabular-nums}summary{cursor:pointer;color:#ccb9ff}details{padding:12px 0;border-bottom:1px solid #344254}a{color:#62d5ff}
+</style>
+<header>LINKRESCUE　 /　面试速查</header>
+<h1>一次求助，两个确认</h1>
+<small>服务端确认送达，指挥员确认接警。</small>
+<section><p><b>A01　K80 Pro · 现场</b><br>开热点，自动发现 K40S，确认待发为 0。</p>
+<p><strong>B01　K40S · 指挥</strong><br>连热点，在 Termux 运行 <code>bash ~/start.sh</code>。看到 READY 后进应用，本机填 127.0.0.1。</p>
+<small>控制 8000　/　视频 8554　/　发现 UDP 38554</small></section>
+<h2>四分钟演示</h2>
+<section><time>00:00 — 00:30</time>展示两端角色。指挥手机同时承载调度和媒体服务。</section>
+<section><time>00:30 — 01:35</time>现场端进诊断断开连接，回首页长按 SOS 两秒。待发 0 → 1。重新连接后待发归零，指挥端收到一条求助。</section>
+<section><time>01:35 — 02:40</time>指挥端人工接警，核对事件编号。点在线人员，下发「请确认现场情况」。现场确认，指挥端查看回执。</section>
+<section><time>02:40 — 03:25</time>现场选标准档开始推流，指挥端播放。移动无隐私物品，观察连续渲染帧。近距离演示关闭麦克风。</section>
+<section><time>03:25 — 04:00</time>停止播放和推流，解除告警，检查待发为零。结束后回到 Termux 按 CTRL+C。</section>
+<h2>追问速答</h2>
+<details><summary>丢失 ACK 会重复告警吗？</summary>Room 保留原消息并重试。服务端按发送者和消息编号去重，事件编号也有唯一约束。地址变化时旧待发队列不能直接迁移。</details>
+<details><summary>控制在线却没有画面？</summary>WebSocket 与 RTSP 独立。检查 8554、现场编号和发布状态。断流需手动重开。首帧不能证明持续播放。</details>
+<details><summary>如何说明弱网表现？</summary>一次受控限速中，目标码率从 1800 降到 1350 kbps，恢复后逐步回升。这是目标值，不能当成实际吞吐。</details>
+<details><summary>备用视频如何介绍？</summary>两台真机、独立测试数据、自动化操作。K40S 运行调度服务，USB 转发，主动断开应用控制连接。录像没有证明完全离网或真实音视频长稳。</details>
+<p><small>仅限可信演示网络。备用实录在下载目录，文件名为 LinkRescue-Demo-20261224.mp4。</small></p>
+</html>
